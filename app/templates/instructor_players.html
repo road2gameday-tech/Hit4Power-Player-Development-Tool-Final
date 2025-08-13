@@ -1,0 +1,60 @@
+{% extends 'base.html' %}
+{% block content %}
+
+<div class="card" style="margin-bottom:12px; display:flex; align-items:center; gap:10px;">
+  <a class="btn" href="/create-player">Create Player</a>
+  <a class="btn" href="/import">Bulk Import CSV</a>
+  <a class="btn" href="/drills">Drill Library</a>
+  <div class="spacer"></div>
+  <a class="tab active">My List <span class="chip">{{ my_list_count }}</span></a>
+</div>
+
+{% for group in age_groups %}
+  <div class="group-title">{{ group }}</div>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th style="width:48px;"></th>
+          <th>Player</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in players_by_age[group] %}
+        <tr>
+          <td>
+            <button class="star {% if p.id in favorites %}star--active{% endif %}" data-player="{{ p.id }}" title="Add to My List">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .587l3.668 7.431L24 9.753l-6 5.85 1.417 8.263L12 19.771l-7.417 4.095L6 15.603 0 9.753l8.332-1.735z"/></svg>
+            </button>
+          </td>
+          <td class="name-cell"><span class="name">{{ p.name }}</span></td>
+          <td class="row-actions">
+            <a class="btn-red" href="/player/{{ p.id }}">View</a>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="3" class="muted">No players in this group.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% endfor %}
+
+<script>
+document.querySelectorAll('.star').forEach(btn => {
+  btn.addEventListener('click', async (e) => {
+    const pid = btn.getAttribute('data-player');
+    const fd = new FormData(); fd.append('player_id', pid);
+    const res = await fetch('/instructor/favorite', { method:'POST', body: fd });
+    if (res.ok){
+      const data = await res.json();
+      btn.classList.toggle('star--active', !!data.active);
+    } else {
+      alert("Could not update My List");
+    }
+  });
+});
+</script>
+
+{% endblock %}

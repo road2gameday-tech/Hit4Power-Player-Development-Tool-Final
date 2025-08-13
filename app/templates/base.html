@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Hit4Power</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  </head>
+  <body>
+    <nav class="nav">
+      <a href="/" class="logo-link">
+        <img id="h4p-logo" src="/logo-dark.png" class="logo" alt="Hit4Power">
+      </a>
+      <div class="spacer"></div>
+
+      {% if request.session.get('user_type') %}
+      <form method="post" action="/logout" style="margin:0">
+        <button class="btn-red" type="submit">Logout</button>
+      </form>
+      {% endif %}
+    </nav>
+
+    <div class="container">
+      {% block content %}{% endblock %}
+    </div>
+
+    <footer class="footer">
+      <div class="container footer-grid">
+        <div class="social">
+          <a class="btn-red" target="_blank" href="https://www.instagram.com/hit4.power/">Instagram</a>
+          <a class="btn-red" target="_blank" href="https://www.hit4power.com/">Website</a>
+        </div>
+        <button class="btn-red" id="toggle-theme" type="button">Toggle Theme</button>
+      </div>
+    </footer>
+
+    <script>
+      (function(){
+        const btn = document.getElementById('toggle-theme');
+        const html = document.documentElement;
+        const logo = document.getElementById('h4p-logo');
+        function apply(mode){
+          html.setAttribute('data-theme', mode);
+          logo.src = mode === 'light' ? '/logo-light.png' : '/logo-dark.png';
+          localStorage.setItem('theme', mode);
+        }
+        btn && btn.addEventListener('click', ()=>{
+          const cur = html.getAttribute('data-theme') || 'dark';
+          apply(cur === 'dark' ? 'light' : 'dark');
+        });
+        const saved = localStorage.getItem('theme');
+        if(saved){ apply(saved); }
+      })();
+    </script>
+  </body>
+</html>

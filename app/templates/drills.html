@@ -1,0 +1,57 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="card">
+  <h2 style="margin:0 0 10px 0;">Drill Library (Instructor Only)</h2>
+
+  <form method="post" action="/drills/upload" enctype="multipart/form-data" class="form grid-2">
+    <div>
+      <label>Drill Title</label>
+      <input type="text" name="title" placeholder="e.g., Tee Drill - Hip Rotation" required>
+    </div>
+    <div>
+      <label>Upload Video</label>
+      <input type="file" name="file" accept="video/*" required>
+    </div>
+    <div class="align-end" style="grid-column:1/-1;">
+      <button class="btn-red" type="submit">Add Drill</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h3 style="margin:0 0 10px 0;">Assign Drill to Player</h3>
+  <form method="post" action="/drills/assign" class="form grid-2">
+    <div>
+      <label>Player</label>
+      <select name="player_id" required>
+        {% for p in players %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}
+      </select>
+    </div>
+    <div>
+      <label>Drill</label>
+      <select name="drill_id" required>
+        {% for d in drills %}<option value="{{ d.id }}">{{ d.title }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="align-end" style="grid-column:1/-1;">
+      <button class="btn-red" type="submit">Assign</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h3 style="margin:0 0 10px 0;">Current Library</h3>
+  {% if drills|length == 0 %}
+    <div class="muted">No drills yet.</div>
+  {% else %}
+    <ul style="list-style:none; padding:0; margin:0;">
+      {% for d in drills %}
+        <li style="padding:8px 0; border-bottom:1px solid var(--border); display:flex; justify-content:space-between;">
+          <span>{{ d.title }}</span>
+          <a class="btn" target="_blank" href="{{ d.file_path }}">View</a>
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+</div>
+{% endblock %}

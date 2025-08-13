@@ -1,0 +1,29 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="card" style="max-width:720px; margin:0 auto;">
+  <h2 style="margin:0 0 10px 0;">Create Player</h2>
+  <form method="post" action="/create-player" class="form grid-2">
+    <div>
+      <label>Name</label>
+      <input type="text" name="name" required>
+    </div>
+    <div>
+      <label>Email</label>
+      <input type="email" name="email" placeholder="optional">
+    </div>
+    <div>
+      <label>Phone</label>
+      <input type="tel" name="phone" placeholder="+1... (optional)">
+    </div>
+    <div>
+      <label>Age Group</label>
+      <select name="age_group" required>
+        {% for g in age_groups %}<option value="{{ g }}">{{ g }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="align-end" style="grid-column:1/-1;">
+      <button class="btn-red" type="submit">Create</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

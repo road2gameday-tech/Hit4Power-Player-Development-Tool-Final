@@ -1,0 +1,13 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="card" style="max-width:720px; margin:0 auto;">
+  <h2 style="margin:0 0 10px 0;">Bulk Import Players (CSV)</h2>
+  <p class="muted" style="margin-top:0;">Headers: <code>name,email,phone,age_group,login_code</code></p>
+  <form method="post" action="/import" enctype="multipart/form-data" class="form">
+    <input type="file" name="file" accept=".csv" required>
+    <div class="align-end" style="margin-top:10px;">
+      <button class="btn-red" type="submit">Import</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

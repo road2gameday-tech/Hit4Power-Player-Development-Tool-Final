@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="card" style="max-width:480px; margin:40px auto;">
+  <h1 style="margin-top:0">Instructor Login</h1>
+  {% if error %}<div class="error">{{ error }}</div>{% endif %}
+  <form method="post" action="/instructor/login" class="form">
+    <label>Instructor Code</label>
+    <input type="password" name="code" placeholder="Enter your instructor code" required>
+    <div class="align-end" style="margin-top:10px;">
+      <button type="submit" class="btn-red">Login</button>
+    </div>
+  </form>
+</div>
+{% endblock %}
