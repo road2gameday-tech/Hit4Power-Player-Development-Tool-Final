@@ -1,31 +1,59 @@
+# app/main.py
 import os
-import csv
-import secrets
-from datetime import datetime
-from typing import Optional, List
+import logging
+from typing import Dict, List
 
-from fastapi import FastAPI, Request, Form, UploadFile, File, Depends, HTTPException, BackgroundTasks
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse, FileResponse
+from fastapi import FastAPI, Request, Form, Depends
+from fastapi.responses import RedirectResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy.orm import Session
-from sqlalchemy import select, func, delete
 
-from .database import SessionLocal
-from .models import Player, Metric, Note, Drill, AssignedDrill, InstructorList, AGE_GROUPS
-from .utils import send_sms, safe_phone
+# --- logging early so Render shows something even on import failures
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("hit4power")
 
-APP_TITLE = "Hit4Power"
-INSTRUCTOR_CODE = os.getenv("INSTRUCTOR_CODE", "H4P-COACH")
+# --- env & safe dirs (works on Render and locally)
+DATA_DIR = os.getenv("DATA_DIR", "/data")
+try:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    os.makedirs(os.path.join(DATA_DIR, "uploads", "avatars"), exist_ok=True)
+    os.makedirs(os.path.join(DATA_DIR, "uploads", "drills"), exist_ok=True)
+except Exception as e:
+    DATA_DIR = "data"
+    os.makedirs(DATA_DIR, exist_ok=True)
+    os.makedirs(os.path.join(DATA_DIR, "uploads", "avatars"), exist_ok=True)
+    os.makedirs(os.path.join(DATA_DIR, "uploads", "drills"), exist_ok=True)
+    log.warning("Falling back to ./data: %s", e)
+
 SECRET_KEY = os.getenv("SECRET_KEY", "dev-secret")
+INSTRUCTOR_CODE = os.getenv("INSTRUCTOR_CODE", "H4P-COACH")
 
-app = FastAPI(title=APP_TITLE)
+# --- package-local imports (IMPORTANT: keep these relative)
+from .database import SessionLocal  # noqa: E402
+from . import models, crud  # noqa: E402
+
+# auto-create tables if not already created
+models.Base.metadata.create_all(bind=models.engine)
+
+# --- app & templating
+app = FastAPI(title="Hit4Power")
 app.add_middleware(SessionMiddleware, secret_key=SECRET_KEY)
 
-# Static files
-app.mount("/static", StaticFiles(directory="app/static"), name="static")
+# static & templates
+app.mount(
+    "/static",
+    StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static")),
+    name="static",
+)
+templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "templates"))
 
-# ----------------- DB dependency -----------------
+# brand links used in footers
+INSTAGRAM_URL = "https://www.instagram.com/hit4.power/"
+WEBSITE_URL = "https://www.hit4power.com/"
+
+# ----- DB dependency
 def get_db():
     db = SessionLocal()
     try:
@@ -33,305 +61,226 @@ def get_db():
     finally:
         db.close()
 
-# ----------------- Jinja templates -----------------
-from fastapi.templating import Jinja2Templates
-templates = Jinja2Templates(directory="app/templates")
 
-def _initials(name: str) -> str:
-    if not name:
-        return "H4P"
-    parts = [p for p in name.strip().split() if p]
-    if not parts:
-        return "H4P"
-    if len(parts) == 1:
-        return parts[0][:2].upper()
-    return (parts[0][0] + parts[-1][0]).upper()
+# ============== Health & Root ==============
 
-def _name_clean(name: str) -> str:
-    return (name or "").strip()
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
 
-templates.env.filters["initials"] = _initials
-templates.env.filters["name_clean"] = _name_clean
+@app.get("/", include_in_schema=False)
+def root():
+    return RedirectResponse(url="/login", status_code=302)
 
-# ----------------- Helpers -----------------
-def require_instructor(request: Request):
-    if request.session.get("user_type") != "instructor":
-        raise HTTPException(status_code=401, detail="Instructor login required")
 
-def current_player_id(request: Request) -> Optional[int]:
-    if request.session.get("user_type") == "player":
-        return request.session.get("player_id")
-    return None
+# ============== Auth (Player & Instructor) ==============
 
-def allowed_age_group(age: str) -> str:
-    return age if age in AGE_GROUPS else "18+"
-
-def chart_data(metrics: List[Metric]):
-    metrics_sorted = sorted(metrics, key=lambda m: m.date or datetime.utcnow())
-    labels = [(m.date or datetime.utcnow()).strftime("%b %d") for m in metrics_sorted][-30:]
-    ev = [m.exit_velocity for m in metrics_sorted][-30:]
-    return labels, ev
-
-# ----------------- Routes -----------------
-
-@app.get("/", response_class=HTMLResponse)
-def home(request: Request):
-    return RedirectResponse("/login", status_code=302)
-
-# ---- Login (Player) ----
 @app.get("/login", response_class=HTMLResponse)
-def login_page(request: Request):
-    return templates.TemplateResponse("login.html", {"request": request})
-
-@app.post("/login")
-def login(request: Request, code: str = Form(...), db: Session = Depends(get_db)):
-    code = code.strip()
-    player = db.scalars(select(Player).where(Player.login_code == code)).first()
-    if not player:
-        return templates.TemplateResponse("login.html", {"request": request, "error": "Invalid login code."}, status_code=400)
-    request.session.clear()
-    request.session["user_type"] = "player"
-    request.session["player_id"] = player.id
-    return RedirectResponse(f"/player/{player.id}", status_code=303)
-
-# ---- Login (Instructor) ----
-@app.get("/instructor/login", response_class=HTMLResponse)
-def instructor_login_page(request: Request):
-    return templates.TemplateResponse("instructor_login.html", {"request": request})
-
-@app.post("/instructor/login")
-def instructor_login(request: Request, code: str = Form(...)):
-    if code.strip() != INSTRUCTOR_CODE:
-        return templates.TemplateResponse("instructor_login.html", {"request": request, "error": "Incorrect code."}, status_code=400)
-    request.session.clear()
-    request.session["user_type"] = "instructor"
-    return RedirectResponse("/instructor/players", status_code=303)
-
-@app.post("/logout")
-def logout(request: Request):
-    request.session.clear()
-    return RedirectResponse("/login", status_code=303)
-
-# ---- Player Dashboard ----
-@app.get("/player/{player_id}", response_class=HTMLResponse)
-def player_dashboard(player_id: int, request: Request, db: Session = Depends(get_db)):
-    is_instructor = request.session.get("user_type") == "instructor"
-
-    player = db.get(Player, player_id)
-    if not player:
-        raise HTTPException(status_code=404, detail="Player not found")
-
-    metrics = db.scalars(select(Metric).where(Metric.player_id == player_id).order_by(Metric.date.desc())).all()
-    latest = metrics[0] if metrics else None
-
-    # Notes: player sees only shared notes; instructors see all
-    if is_instructor:
-        notes = db.scalars(select(Note).where(Note.player_id == player_id).order_by(Note.created_at.desc())).all()
-    else:
-        notes = db.scalars(select(Note).where(Note.player_id == player_id, Note.private == False).order_by(Note.created_at.desc())).all()  # noqa: E712
-
-    labels, ev = chart_data(list(reversed(metrics))) if metrics else ([], [])
-
-    assigned = db.execute(
-        select(Drill.title, Drill.file_path).join(AssignedDrill, AssignedDrill.drill_id == Drill.id).where(AssignedDrill.player_id == player_id).order_by(AssignedDrill.created_at.desc())
-    ).all()
-
+def login_get(request: Request):
+    flash = request.session.pop("flash", None)
     return templates.TemplateResponse(
-        "dashboard.html",
+        "login.html",
         {
             "request": request,
-            "player": player,
-            "metrics": metrics,
-            "latest": latest,
-            "notes": notes,
-            "assigned_drills": [{"title": t, "file_path": p} for (t, p) in assigned],
-            "is_instructor": is_instructor,
-            "chart_labels": labels,
-            "chart_ev": ev,
+            "flash": flash,
+            "instagram_url": INSTAGRAM_URL,
+            "website_url": WEBSITE_URL,
+            "is_instructor": bool(request.session.get("is_instructor")),
+            "player_id": request.session.get("player_id"),
         },
     )
 
-# ---- Metrics (Instructor only) ----
-@app.post("/metrics/add")
-def add_metrics(
+@app.post("/login/player")
+def login_player_post(request: Request, code: str = Form(...), db: Session = Depends(get_db)):
+    player = crud.get_player_by_login_code(db, code.strip())
+    if not player:
+        request.session["flash"] = {"type": "error", "text": "Invalid login code. Please try again."}
+        return RedirectResponse(url="/login", status_code=303)
+    request.session.clear()
+    request.session["player_id"] = player.id
+    return RedirectResponse(url="/player/dashboard", status_code=302)
+
+@app.post("/login/instructor")
+def login_instructor_post(request: Request, code: str = Form(...)):
+    if code.strip() != INSTRUCTOR_CODE:
+        request.session["flash"] = {"type": "error", "text": "Invalid instructor code."}
+        return RedirectResponse(url="/login", status_code=303)
+    request.session.clear()
+    request.session["is_instructor"] = True
+    return RedirectResponse(url="/instructor/roster", status_code=302)
+
+@app.get("/logout")
+def logout(request: Request):
+    request.session.clear()
+    return RedirectResponse(url="/login", status_code=302)
+
+
+# ============== Player Dashboard (read-only) ==============
+
+@app.get("/player/dashboard", response_class=HTMLResponse)
+def player_dashboard(request: Request, db: Session = Depends(get_db)):
+    player_id = request.session.get("player_id")
+    if not player_id:
+        return RedirectResponse(url="/login", status_code=302)
+    player = crud.get_player(db, player_id)
+    if not player:
+        request.session.clear()
+        return RedirectResponse(url="/login", status_code=302)
+
+    # Only show Exit Velocity chart per your spec
+    metrics = crud.get_player_metrics(db, player_id)
+    # shape chart data {labels: [...], values: [...]}
+    labels, values = [], []
+    for m in metrics:
+        labels.append(m.recorded_at.strftime("%Y-%m-%d"))
+        values.append(m.exit_velocity or 0)
+
+    return templates.TemplateResponse(
+        "player_dashboard.html",
+        {
+            "request": request,
+            "player": player,
+            "chart_labels": labels,
+            "chart_values": values,
+            "instagram_url": INSTAGRAM_URL,
+            "website_url": WEBSITE_URL,
+        },
+    )
+
+
+# ============== Instructor: Roster (grouped by age) ==============
+
+AGE_BUCKETS = [
+    ("7–9", 7, 9),
+    ("10–12", 10, 12),
+    ("13–15", 13, 15),
+    ("16–18", 16, 18),
+    ("18+", 18, 100),
+]
+
+def group_players_by_age(players) -> Dict[str, list]:
+    grouped: Dict[str, List] = {label: [] for (label, _, _) in AGE_BUCKETS}
+    for p in players:
+        for label, lo, hi in AGE_BUCKETS:
+            # 18+ bucket includes 18 and above
+            if (label == "18+" and p.age >= 18) or (lo <= p.age <= hi and label != "18+"):
+                grouped[label].append(p)
+                break
+    return grouped
+
+def require_instructor(request: Request) -> bool:
+    return bool(request.session.get("is_instructor"))
+
+@app.get("/instructor/roster", response_class=HTMLResponse)
+def instructor_roster(request: Request, db: Session = Depends(get_db)):
+    if not require_instructor(request):
+        return RedirectResponse(url="/login", status_code=302)
+    flash = request.session.pop("flash", None)
+    players = crud.list_players(db)
+    grouped = group_players_by_age(players)
+    # simple counts for "My List" badge if you use it elsewhere
+    my_list_count = crud.count_starred_for_instructor(db, instructor_id=1) if hasattr(crud, "count_starred_for_instructor") else 0
+    return templates.TemplateResponse(
+        "instructor_roster.html",
+        {
+            "request": request,
+            "flash": flash,
+            "grouped": grouped,
+            "my_list_count": my_list_count,
+            "instagram_url": INSTAGRAM_URL,
+            "website_url": WEBSITE_URL,
+        },
+    )
+
+
+# ============== Instructor: Create Player (FLASH LOGIN CODE) ==============
+
+@app.get("/instructor/create", response_class=HTMLResponse)
+def instructor_create_get(request: Request):
+    if not require_instructor(request):
+        return RedirectResponse(url="/login", status_code=302)
+    flash = request.session.pop("flash", None)
+    return templates.TemplateResponse(
+        "instructor_create.html",
+        {
+            "request": request,
+            "flash": flash,
+            "instagram_url": INSTAGRAM_URL,
+            "website_url": WEBSITE_URL,
+        },
+    )
+
+@app.post("/instructor/create")
+def instructor_create_post(
     request: Request,
-    player_id: Optional[int] = Form(None),
-    exit_velocity: Optional[float] = Form(None),
-    spin_rate: Optional[int] = Form(None),
-    launch_angle: Optional[float] = Form(None),
+    name: str = Form(...),
+    age: int = Form(...),
+    phone: str = Form(""),
     db: Session = Depends(get_db),
 ):
-    require_instructor(request)
-    pid = player_id or request.query_params.get("player_id")
-    pid = int(pid) if pid else None
-    if not pid:
-        raise HTTPException(status_code=400, detail="Missing player_id")
-    player = db.get(Player, pid)
+    if not require_instructor(request):
+        return RedirectResponse(url="/login", status_code=302)
+
+    player = crud.create_player(db, name=name, age=age, phone=phone)
+
+    # Ensure we have a login_code (in case your CRUD didn't set it)
+    if not getattr(player, "login_code", None):
+        new_code = crud.reset_login_code(db, player.id) if hasattr(crud, "reset_login_code") else crud.generate_login_code(db, player.id)
+        player.login_code = new_code
+
+    # FLASH the code so the GET shows a green banner with Copy button
+    request.session["flash"] = {
+        "type": "success",
+        "text": f"Player created. Login code: {player.login_code}",
+        "code": player.login_code,
+        "name": player.name,
+    }
+    return RedirectResponse(url="/instructor/create", status_code=303)
+
+
+# ============== Instructor: Player detail & Reset Code ==============
+
+@app.get("/instructor/players/{player_id}", response_class=HTMLResponse)
+def instructor_player_detail(request: Request, player_id: int, db: Session = Depends(get_db)):
+    if not require_instructor(request):
+        return RedirectResponse(url="/login", status_code=302)
+    flash = request.session.pop("flash", None)
+    player = crud.get_player(db, player_id)
     if not player:
-        raise HTTPException(status_code=404, detail="Player not found")
-
-    m = Metric(player_id=pid, exit_velocity=exit_velocity, spin_rate=spin_rate, launch_angle=launch_angle, date=datetime.utcnow())
-    db.add(m)
-    db.commit()
-    return RedirectResponse(f"/player/{pid}", status_code=303)
-
-# ---- Notes (Instructor) ----
-@app.post("/notes/add")
-def add_note(
-    request: Request,
-    background_tasks: BackgroundTasks,
-    player_id: Optional[int] = Form(None),
-    body: str = Form(...),
-    share: Optional[str] = Form(None),
-    text_player: Optional[str] = Form(None),
-    db: Session = Depends(get_db),
-):
-    require_instructor(request)
-    pid = player_id or request.query_params.get("player_id")
-    pid = int(pid) if pid else None
-    if not pid:
-        raise HTTPException(status_code=400, detail="Missing player_id")
-    player = db.get(Player, pid)
-    if not player:
-        raise HTTPException(status_code=404, detail="Player not found")
-
-    is_private = not bool(share)
-    note = Note(player_id=pid, body=body.strip(), private=is_private, created_at=datetime.utcnow())
-    db.add(note)
-    db.commit()
-
-    if text_player and player.phone:
-        phone = safe_phone(player.phone)
-        if phone:
-            background_tasks.add_task(send_sms, phone, f"Coach note added for {player.name}: {body[:140]}")
-    return RedirectResponse(f"/player/{pid}", status_code=303)
-
-# ---- Drills (Instructor only) ----
-@app.get("/drills", response_class=HTMLResponse)
-def drills_library(request: Request, db: Session = Depends(get_db)):
-    require_instructor(request)
-    drills = db.scalars(select(Drill).order_by(Drill.title.asc())).all()
-    players = db.scalars(select(Player).order_by(Player.name.asc())).all()
-    return templates.TemplateResponse("drills.html", {"request": request, "drills": drills, "players": players})
-
-@app.post("/drills/upload")
-def upload_drill(request: Request, title: str = Form(...), file: UploadFile = File(...), db: Session = Depends(get_db)):
-    require_instructor(request)
-    os.makedirs("app/static/uploads/drills", exist_ok=True)
-    fname = f"{secrets.token_hex(6)}_{file.filename}"
-    dest = os.path.join("app/static/uploads/drills", fname)
-    with open(dest, "wb") as f:
-        f.write(file.file.read())
-    rel = f"/static/uploads/drills/{fname}"
-    d = Drill(title=title.strip(), file_path=rel)
-    db.add(d); db.commit()
-    return RedirectResponse("/drills", status_code=303)
-
-@app.post("/drills/assign")
-def assign_drill(request: Request, player_id: int = Form(...), drill_id: int = Form(...), db: Session = Depends(get_db)):
-    require_instructor(request)
-    if not db.get(Player, player_id) or not db.get(Drill, drill_id):
-        raise HTTPException(status_code=404, detail="Invalid player or drill")
-    db.add(AssignedDrill(player_id=player_id, drill_id=drill_id))
-    db.commit()
-    return RedirectResponse(f"/player/{player_id}", status_code=303)
-
-# ---- Instructor Roster ----
-@app.get("/instructor/players", response_class=HTMLResponse)
-def instructor_players(request: Request, db: Session = Depends(get_db)):
-    require_instructor(request)
-    players_by_age = {g: [] for g in AGE_GROUPS}
-    for p in db.scalars(select(Player).order_by(Player.name.asc())).all():
-        players_by_age.setdefault(p.age_group, []).append(p)
-
-    my_list_count = db.scalar(select(func.count()).select_from(InstructorList)) or 0
-    favorites = set(x[0] for x in db.execute(select(InstructorList.player_id)).all())
+        request.session["flash"] = {"type": "error", "text": "Player not found."}
+        return RedirectResponse(url="/instructor/roster", status_code=303)
 
     return templates.TemplateResponse(
         "instructor_players.html",
-        {"request": request, "players_by_age": players_by_age, "favorites": favorites, "my_list_count": my_list_count, "age_groups": AGE_GROUPS},
+        {
+            "request": request,
+            "flash": flash,
+            "player": player,
+            "instagram_url": INSTAGRAM_URL,
+            "website_url": WEBSITE_URL,
+        },
     )
 
-@app.post("/instructor/favorite")
-async def toggle_favorite(request: Request, player_id: int = Form(...), db: Session = Depends(get_db)):
-    require_instructor(request)
-    row = db.scalars(select(InstructorList).where(InstructorList.player_id == player_id)).first()
-    active = False
-    if row:
-        db.execute(delete(InstructorList).where(InstructorList.player_id == player_id))
-        db.commit()
-        active = False
+@app.post("/instructor/players/{player_id}/reset-code")
+def instructor_reset_code(request: Request, player_id: int, db: Session = Depends(get_db)):
+    if not require_instructor(request):
+        return RedirectResponse(url="/login", status_code=302)
+    if hasattr(crud, "reset_login_code"):
+        new_code = crud.reset_login_code(db, player_id)
     else:
-        db.add(InstructorList(player_id=player_id)); db.commit()
-        active = True
-    return JSONResponse({"ok": True, "active": active})
+        new_code = crud.generate_login_code(db, player_id)
+    request.session["flash"] = {"type": "success", "text": f"Login code reset: {new_code}", "code": new_code}
+    # send user back where they came from if possible
+    back = request.headers.get("referer") or f"/instructor/players/{player_id}"
+    return RedirectResponse(url=back, status_code=303)
 
-# ---- Player Image (Instructor) ----
-@app.post("/player/{player_id}/image")
-def upload_player_image(player_id: int, request: Request, file: UploadFile = File(...), db: Session = Depends(get_db)):
-    require_instructor(request)
-    player = db.get(Player, player_id)
-    if not player:
-        raise HTTPException(status_code=404, detail="Player not found")
-    os.makedirs("app/static/uploads/players", exist_ok=True)
-    fname = f"{secrets.token_hex(6)}_{file.filename}"
-    dest = os.path.join("app/static/uploads/players", fname)
-    with open(dest, "wb") as f:
-        f.write(file.file.read())
-    rel = f"/static/uploads/players/{fname}"
-    player.image_path = rel
-    db.commit()
-    return RedirectResponse(f"/player/{player_id}", status_code=303)
 
-# ---- CSV Import (Instructor) ----
-@app.get("/import", response_class=HTMLResponse)
-def import_page(request: Request):
-    require_instructor(request)
-    return templates.TemplateResponse("import_players.html", {"request": request})
+# ============== Optional: simple favorites/star toggle (no animation here) ==============
 
-@app.post("/import")
-def import_csv(request: Request, file: UploadFile = File(...), db: Session = Depends(get_db)):
-    require_instructor(request)
-    content = file.file.read().decode("utf-8", errors="ignore").splitlines()
-    reader = csv.DictReader(content)
-    for row in reader:
-        name = (row.get("name") or "").strip()
-        email = (row.get("email") or "").strip()
-        phone = safe_phone(row.get("phone"))
-        age_group = (row.get("age_group") or "").strip()
-        age_group = age_group if age_group in AGE_GROUPS else "18+"
-        code = (row.get("login_code") or "").strip() or secrets.token_urlsafe(5).upper()
-        if not name:
-            continue
-        if not code or len(code) < 4:
-            code = secrets.token_urlsafe(6).upper()
-        if not email:
-            email = None
-        p = Player(name=name, email=email, phone=phone, age_group=age_group, login_code=code)
-        db.add(p)
-    db.commit()
-    return RedirectResponse("/instructor/players", status_code=303)
-
-# ---- Create Player (Instructor) ----
-@app.get("/create-player", response_class=HTMLResponse)
-def create_player_page(request: Request):
-    require_instructor(request)
-    return templates.TemplateResponse("create_player.html", {"request": request, "age_groups": AGE_GROUPS})
-
-@app.post("/create-player")
-def create_player(request: Request, name: str = Form(...), email: Optional[str] = Form(None), phone: Optional[str] = Form(None), age_group: str = Form(...), db: Session = Depends(get_db)):
-    require_instructor(request)
-    code = secrets.token_urlsafe(5).upper()
-    phone = safe_phone(phone)
-    p = Player(name=name.strip(), email=(email or "").strip() or None, phone=phone, age_group=age_group if age_group in AGE_GROUPS else "18+", login_code=code)
-    db.add(p); db.commit()
-    return RedirectResponse("/instructor/players", status_code=303)
-
-# ---- Static logos helper (optional) ----
-@app.get("/logo-light.png")
-def logo_light():
-    return FileResponse("app/static/logo-light.png")
-
-@app.get("/logo-dark.png")
-def logo_dark():
-    return FileResponse("app/static/logo-dark.png")
+@app.post("/instructor/players/{player_id}/star")
+def instructor_toggle_star(request: Request, player_id: int, db: Session = Depends(get_db)):
+    if not require_instructor(request):
+        return RedirectResponse(url="/login", status_code=302)
+    if hasattr(crud, "toggle_star_for_instructor"):
+        crud.toggle_star_for_instructor(db, instructor_id=1, player_id=player_id)
+    return RedirectResponse(url=request.headers.get("referer") or "/instructor/roster", status_code=303)
